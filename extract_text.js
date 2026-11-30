@@ -1,28 +1,40 @@
 const fs = require('node:fs');
 
-if (fs.existsSync('aimastersuresh_com.html')) {
-  const html = fs.readFileSync('aimastersuresh_com.html', 'utf8');
-
-  // Strip script, style, svg, comments and HTML tags linearly without catastrophic backtracking
+function extractTextFromHtml(html) {
+  // Strip block elements that shouldn't be included as text
   const clean = html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
-    .replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
 
-  // Text dump of readable sections
-  const textDump = clean
-    .replace(/<[^>]+>/g, '\n')
+  // Strip tags using a deterministic character scan to avoid any regex backtracking
+  let text = '';
+  let inTag = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (ch === '<') {
+      inTag = true;
+      text += '\n';
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      text += ch;
+    }
+  }
+
+  // Filter and deduplicate lines
+  const lines = text
     .split('\n')
     .map(s => s.trim())
-    .filter(s => s.length > 0);
+    .filter(s => s.length > 0 && s !== '&nbsp;' && s !== '&amp;' && s !== 'Menu');
 
-  // Deduplicate consecutive or common noise
-  const uniqueText = [];
-  for (const t of textDump) {
-    if (t === '&nbsp;' || t === '&amp;' || t === 'Menu') continue;
-    uniqueText.push(t);
-  }
+  return lines;
+}
+
+if (fs.existsSync('aimastersuresh_com.html')) {
+  const html = fs.readFileSync('aimastersuresh_com.html', 'utf8');
+  const uniqueText = extractTextFromHtml(html);
 
   fs.writeFileSync('all_text_dump.txt', uniqueText.join('\n'));
   console.log('Saved all_text_dump.txt with lines:', uniqueText.length);
