@@ -1,0 +1,1292 @@
+// =========================================================================
+// MINDSKILLS / MINDS TRUST ERP – COMPLETE DONOR MANAGEMENT SYSTEM
+// 11 Interconnected Features on Shared Local Storage (MINDS_TRUST_ERP_DB_V4)
+// No WhatsApp Integration | Email & SMS Simulation | Razorpay DEMO MODE
+// =========================================================================
+
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'MINDS_TRUST_ERP_DB_V4';
+  const dmState = {
+    view: 'hub',
+    search: '',
+    statusFilter: 'ALL',
+    projectFilter: 'ALL',
+    dateFrom: '',
+    dateTo: '',
+    donorFilter: 'ALL',
+    selectedDonorId: null,
+    reconFilter: 'ALL'
+  };
+
+  // ---------- SHARED LOCAL DATABASE ADAPTER ----------
+  function getDB() {
+    let db = null;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) db = JSON.parse(raw);
+    } catch (e) {
+      console.warn('localStorage read warning:', e);
+    }
+    if (!db) {
+      db = structuredClone(window.MOCK_DATABASE_SEED || {});
+    }
+    ensureDonorCollections(db);
+    return db;
+  }
+
+  function saveDB(db) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    } catch (e) {
+      console.warn('localStorage write warning:', e);
+    }
+  }
+
+  function ensureDonorCollections(db) {
+    let changed = false;
+    db.donors = Array.isArray(db.donors) ? db.donors : [];
+    db.donations = Array.isArray(db.donations) ? db.donations : [];
+    db.finance_records = Array.isArray(db.finance_records) ? db.finance_records : [];
+    db.email_logs = Array.isArray(db.email_logs) ? db.email_logs : [];
+    db.donor_tax_certificates = Array.isArray(db.donor_tax_certificates) ? db.donor_tax_certificates : [];
+
+    if (!db.donor_config) {
+      db.donor_config = {
+        ngo_name: 'MINDS TRUST (Configure NGO Name)',
+        ngo_address: 'Enter registered office address in Settings',
+        ngo_email: 'accounts@example-ngo.org',
+        ngo_phone: '',
+        ngo_pan: '',
+        ngo_80g_reg: '',
+        is_sample_mode: true
+      };
+      changed = true;
+    }
+
+    if (!Array.isArray(db.donor_projects) || db.donor_projects.length === 0) {
+      db.donor_projects = [
+        { id: 1, code: 'PRJ-EDU-01', name: 'Student Education Support', target_amount: 500000, status: 'Active', description: 'Scholarships and vocational training cohorts.' },
+        { id: 2, code: 'PRJ-VOC-02', name: 'Vocational Training & Skill Development', target_amount: 350000, status: 'Active', description: 'Hands-on digital and technical skill labs.' },
+        { id: 3, code: 'PRJ-MED-03', name: 'Medical & Welfare Relief', target_amount: 250000, status: 'Active', description: 'Emergency healthcare and community aid.' }
+      ];
+      changed = true;
+    }
+
+    if (!Array.isArray(db.donor_reminders)) {
+      db.donor_reminders = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_communications)) {
+      db.donor_communications = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_demo_payments)) {
+      db.donor_demo_payments = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_cycles)) {
+      db.donor_cycles = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_birthday_gifts)) {
+      db.donor_birthday_gifts = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_followups)) {
+      db.donor_followups = [];
+      changed = true;
+    }
+    if (!db.donor_templates) {
+      db.donor_templates = {
+        payment_email: 'Dear {{name}}, this is a friendly reminder regarding your upcoming monthly contribution of ₹{{amount}} for {{project}}. Thank you for supporting our mission.',
+        payment_sms: 'Reminder: Dear {{name}}, your contribution of ₹{{amount}} for {{project}} is due on {{date}}. - MINDS TRUST',
+        birthday_email: 'Dear {{name}}, wishing you a very Happy Birthday! Thank you for being a valued supporter of our community.',
+        birthday_sms: 'Happy Birthday {{name}}! Wishing you joy and good health. Thank you for your continued support. - MINDS TRUST'
+      };
+      changed = true;
+    }
+
+    // Link existing donations to projects if missing
+    db.donations.forEach(don => {
+      if (!don.project_id) {
+        const match = db.donor_projects.find(p =>
+          don.purpose_name && p.name.toLowerCase().includes(don.purpose_name.toLowerCase().split(' ')[0])
+        );
+        don.project_id = match ? match.id : db.donor_projects[0].id;
+        changed = true;
+      }
+    });
+
+    if (changed) saveDB(db);
+  }
+
+  // ---------- UTILITY HELPERS ----------
+  const esc = s => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  const fmtINR = n => '₹' + Number(n || 0).toLocaleString('en-IN');
+  const todayISO = () => new Date().toISOString().slice(0, 10);
+
+  function notify(msg, type = 'success') {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg, type);
+    } else {
+      alert(msg);
+    }
+  }
+
+  function daysSince(dateStr) {
+    if (!dateStr) return 9999;
+    const d = new Date(dateStr).getTime();
+    if (Number.isNaN(d)) return 9999;
+    return Math.floor((Date.now() - d) / (1000 * 60 * 60 * 24));
+  }
+
+  function computeDonorMetrics(donor, db) {
+    const dons = db.donations.filter(x =>
+      x.donor_id === donor.id || (donor.donor_code && x.donor_code === donor.donor_code)
+    );
+    const total = dons.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const sortedDates = dons.map(x => x.donation_date).filter(Boolean).sort().reverse();
+    const lastDate = sortedDates[0] || null;
+    const days = daysSince(lastDate);
+
+    let status = donor.archived ? 'Archived' : 'Active';
+    if (!donor.archived) {
+      if (dons.length === 0 || days > 180) status = 'Lapsed';
+      else if (days > 90) status = 'Inactive';
+      else status = 'Active';
+    }
+
+    // Engagement score (0-100)
+    let score = 0;
+    score += Math.min(40, dons.length * 15);
+    if (days <= 30) score += 40;
+    else if (days <= 90) score += 25;
+    else if (days <= 180) score += 10;
+    if (total >= 100000) score += 20;
+    else if (total >= 25000) score += 10;
+    else if (total > 0) score += 5;
+    score = Math.min(100, score);
+
+    return { donations: dons, total, count: dons.length, lastDate, daysSinceLast: days, status, score };
+  }
+
+  function getProjectName(db, projectId) {
+    const p = (db.donor_projects || []).find(x => x.id === Number(projectId));
+    return p ? p.name : 'General Fund';
+  }
+
+  function downloadCSV(filename, rows) {
+    if (!rows.length) {
+      notify('No records available to export.', 'error');
+      return;
+    }
+    const headers = Object.keys(rows[0]);
+    const csv = [
+      headers.join(','),
+      ...rows.map(r => headers.map(h => `"${String(r[h] ?? '').replaceAll('"', '""')}"`).join(','))
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    notify(`Exported ${rows.length} rows to ${filename}`);
+  }
+
+  function openDMModal(title, bodyHtml) {
+    if (typeof window.showModal === 'function') {
+      window.showModal(title, bodyHtml);
+      return;
+    }
+    let m = document.getElementById('dm-fallback-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'dm-fallback-modal';
+      m.className = 'modal-overlay';
+      document.body.appendChild(m);
+    }
+    m.innerHTML = `<div class="modal-card"><div class="modal-header"><h3>${esc(title)}</h3><button onclick="this.closest('.modal-overlay').remove()">✕</button></div><div class="modal-body">${bodyHtml}</div></div>`;
+    m.style.display = 'flex';
+  }
+
+  function closeDMModal() {
+    if (typeof window.closeModal === 'function') window.closeModal();
+    const m = document.getElementById('dm-fallback-modal');
+    if (m) m.remove();
+  }
+
+  // ---------- 11 FEATURE CARDS METADATA (NO WHATSAPP) ----------
+  const FEATURES = [
+    { id: 'donors', icon: 'groups', title: 'Donor Management', desc: 'Profiles, lifecycle tracking, engagement scores & donation history.' },
+    { id: 'reminders', icon: 'notifications_active', title: 'Auto Payment Reminders', desc: 'Upcoming & overdue reminders via Email and SMS (simulated).' },
+    { id: 'receipts', icon: 'receipt_long', title: '80G Receipt Automation', desc: 'Unique receipt numbers, verification & printable PDF sample receipts.' },
+    { id: 'analytics', icon: 'bar_chart', title: 'Reports & Analytics', desc: 'Live KPIs, monthly/annual collections, retention & project charts.' },
+    { id: 'retention', icon: 'loyalty', title: 'Donor Retention Tools', desc: 'Identify inactive/lapsed donors, follow-ups & re-engagement.' },
+    { id: 'birthdays', icon: 'cake', title: 'Birthday Automation', desc: 'Today & upcoming birthdays, greetings & gift tracking.' },
+    { id: 'gateway', icon: 'payments', title: 'Payment Gateway Integration', desc: 'Razorpay DEMO MODE workflow for simulated test payments.' },
+    { id: 'export', icon: 'file_download', title: 'Export & Reconciliation', desc: 'Excel/CSV exports, matched/unmatched & duplicate detection.' },
+    { id: 'projects', icon: 'workspaces', title: 'Multi-Project Support', desc: 'Manage projects, targets vs collected & project-wise reports.' },
+    { id: 'cycles', icon: 'autorenew', title: 'Donation Cycle Tracking', desc: 'Monthly donation cycles, pending/missed/completed statuses.' },
+    { id: 'free', icon: 'volunteer_activism', title: '100% Free for NGOs', desc: 'Zero subscription or hidden software fees for nonprofits.' }
+  ];
+
+  // ---------- NAVIGATION ----------
+  let activeMount = null;
+
+  window.renderDonorModuleHub = function (mount) {
+    activeMount = mount || document.getElementById('portal-content-mount');
+    if (!activeMount) return;
+    dmState.view = 'hub';
+    renderCurrentView();
+  };
+
+  window.dmNavigate = function (view, extra = {}) {
+    dmState.view = view;
+    if (extra.selectedDonorId !== undefined) dmState.selectedDonorId = extra.selectedDonorId;
+    renderCurrentView();
+  };
+
+  function renderHeader(title, subtitle, rightHtml = '') {
+    return `
+      <div class="dm-header">
+        <div>
+          ${dmState.view !== 'hub' ? `<button class="dm-back-btn" onclick="dmNavigate('hub')"><span class="material-icons-round" style="font-size:16px;">arrow_back</span> All Donor Features</button>` : ''}
+          <h1 class="dm-title">${esc(title)}</h1>
+          <p class="dm-subtitle">${esc(subtitle)}</p>
+        </div>
+        <div class="dm-header-actions">${rightHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderCurrentView() {
+    if (!activeMount) return;
+    const db = getDB();
+    switch (dmState.view) {
+      case 'donors': renderDonorsView(activeMount, db); break;
+      case 'reminders': renderRemindersView(activeMount, db); break;
+      case 'receipts': renderReceiptsView(activeMount, db); break;
+      case 'analytics': renderAnalyticsView(activeMount, db); break;
+      case 'retention': renderRetentionView(activeMount, db); break;
+      case 'birthdays': renderBirthdaysView(activeMount, db); break;
+      case 'gateway': renderGatewayView(activeMount, db); break;
+      case 'export': renderExportView(activeMount, db); break;
+      case 'projects': renderProjectsView(activeMount, db); break;
+      case 'cycles': renderCyclesView(activeMount, db); break;
+      case 'free': renderFreeInfoView(activeMount); break;
+      default: renderHubView(activeMount, db); break;
+    }
+  }
+
+  // ---------- HUB VIEW (4-COLUMN CARD GRID) ----------
+  function renderHubView(mount, db) {
+    const activeDonors = db.donors.filter(d => !d.archived);
+    const totalCollected = db.donations.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const activeProjects = db.donor_projects.filter(p => p.status === 'Active').length;
+    const pendingReminders = db.donor_reminders.filter(r => r.status === 'Scheduled' || r.status === 'Overdue').length;
+
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          'Donor Management System',
+          'Unified local-data donor workspace with 11 interconnected features. Email/SMS run in preview/simulated mode; Razorpay runs in DEMO MODE.',
+          `<button class="btn btn-primary" onclick="dmOpenAddDonorModal()"><span class="material-icons-round" style="font-size:16px;vertical-align:middle;margin-right:4px;">person_add</span> Add Donor</button>
+           <button class="btn btn-secondary" onclick="dmNavigate('gateway')"><span class="material-icons-round" style="font-size:16px;vertical-align:middle;margin-right:4px;">payments</span> Demo Payment</button>`
+        )}
+
+        <div class="dm-kpi-row">
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Total Donors</div><div class="dm-kpi-value">${activeDonors.length}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Total Donations</div><div class="dm-kpi-value">${db.donations.length}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Total Collected</div><div class="dm-kpi-value">${fmtINR(totalCollected)}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Active Projects</div><div class="dm-kpi-value">${activeProjects}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Open Reminders</div><div class="dm-kpi-value">${pendingReminders}</div></div>
+        </div>
+
+        <div class="dm-card-grid">
+          ${FEATURES.map(f => `
+            <button type="button" class="dm-feature-card" onclick="dmNavigate('${f.id}')">
+              <div class="dm-feature-icon"><span class="material-icons-round">${f.icon}</span></div>
+              <h3 class="dm-feature-title">${esc(f.title)}</h3>
+              <p class="dm-feature-desc">${esc(f.desc)}</p>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- 1. DONOR MANAGEMENT ----------
+  function renderDonorsView(mount, db) {
+    const rows = db.donors
+      .map(d => ({ d, m: computeDonorMetrics(d, db) }))
+      .filter(({ d, m }) => {
+        if (dmState.statusFilter !== 'ALL' && m.status !== dmState.statusFilter) return false;
+        if (dmState.search) {
+          const q = dmState.search.toLowerCase();
+          return [d.donor_code, d.full_name, d.email, d.phone, d.donor_category].some(v => String(v || '').toLowerCase().includes(q));
+        }
+        return true;
+      });
+
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          'Donor Management',
+          'Add, edit, archive or delete donors. All totals and engagement scores are calculated live from donation history.',
+          `<button class="btn btn-primary" onclick="dmOpenAddDonorModal()">+ Add Donor</button>
+           <button class="btn btn-secondary" onclick="dmOpenRecordDonationModal()">+ Record Donation</button>`
+        )}
+
+        <div class="dm-toolbar">
+          <input type="text" class="form-control dm-search" placeholder="Search name, ID, email, phone..." value="${esc(dmState.search)}" oninput="dmSetFilter('search', this.value)">
+          <select class="form-control" style="max-width:180px;" onchange="dmSetFilter('statusFilter', this.value)">
+            ${['ALL', 'Active', 'Inactive', 'Lapsed', 'Archived'].map(s => `<option value="${s}" ${dmState.statusFilter === s ? 'selected' : ''}>${s === 'ALL' ? 'All Statuses' : s}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Donor ID</th><th>Name & Contact</th><th>Type</th><th>Total Donated</th><th>Last Donation</th><th>Engagement</th><th>Status</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.length === 0 ? `<tr><td colspan="8" class="empty-state">No donors match the current filter.</td></tr>` : rows.map(({ d, m }) => `
+                  <tr>
+                    <td><strong>${esc(d.donor_code)}</strong></td>
+                    <td><div style="font-weight:700;">${esc(d.full_name)}</div><small style="color:#64748b;">${esc(d.email)} · ${esc(d.phone)}</small></td>
+                    <td><span class="badge badge-blue">${esc(d.donor_category || 'Individual')}</span></td>
+                    <td><strong>${fmtINR(m.total)}</strong><br><small style="color:#64748b;">${m.count} donation(s)</small></td>
+                    <td>${m.lastDate || '—'}</td>
+                    <td><div class="dm-score-bar"><div style="width:${m.score}%;"></div></div><small>${m.score}/100</small></td>
+                    <td><span class="dm-status dm-status-${m.status.toLowerCase()}">${m.status}</span></td>
+                    <td style="white-space:nowrap;">
+                      <button class="btn btn-secondary btn-sm" onclick="dmOpenDonorDetailModal(${d.id})">View</button>
+                      <button class="btn btn-secondary btn-sm" onclick="dmOpenEditDonorModal(${d.id})">Edit</button>
+                      <button class="btn btn-secondary btn-sm" onclick="dmToggleArchiveDonor(${d.id})">${d.archived ? 'Restore' : 'Archive'}</button>
+                      <button class="btn btn-secondary btn-sm" style="color:#b91c1c;" onclick="dmDeleteDonor(${d.id})">Delete</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmSetFilter = function (key, val) {
+    dmState[key] = val;
+    renderCurrentView();
+  };
+
+  window.dmOpenAddDonorModal = function () {
+    openDMModal('Add New Donor', `
+      <form id="dm-add-donor-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Full Name *</label><input id="dm-d-name" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Email *</label><input id="dm-d-email" type="email" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Phone (10 digits) *</label><input id="dm-d-phone" class="form-control" required maxlength="15"></div>
+        <div class="form-group"><label class="form-label">Donor Type</label>
+          <select id="dm-d-type" class="form-control"><option>Individual</option><option>Corporate CSR</option><option>Trust/Foundation</option></select>
+        </div>
+        <div class="form-group"><label class="form-label">Birthday</label><input id="dm-d-dob" type="date" class="form-control"></div>
+        <div class="form-group"><label class="form-label">Address</label><input id="dm-d-addr" class="form-control"></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Donor</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-add-donor-form').onsubmit = e => {
+      e.preventDefault();
+      const db = getDB();
+      const nextId = db.donors.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+      const code = `DNR-${8890 + nextId}`;
+      db.donors.unshift({
+        id: nextId,
+        donor_code: code,
+        full_name: document.getElementById('dm-d-name').value.trim(),
+        email: document.getElementById('dm-d-email').value.trim(),
+        phone: document.getElementById('dm-d-phone').value.trim(),
+        donor_category: document.getElementById('dm-d-type').value,
+        dob: document.getElementById('dm-d-dob').value || '',
+        address: document.getElementById('dm-d-addr').value.trim(),
+        archived: false,
+        created_at: todayISO()
+      });
+      saveDB(db);
+      closeDMModal();
+      notify(`Donor ${code} added successfully.`);
+      renderCurrentView();
+    };
+  };
+
+  window.dmOpenEditDonorModal = function (id) {
+    const db = getDB();
+    const d = db.donors.find(x => x.id === id);
+    if (!d) return;
+    openDMModal(`Edit Donor: ${d.donor_code}`, `
+      <form id="dm-edit-donor-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Full Name *</label><input id="dm-e-name" class="form-control" value="${esc(d.full_name)}" required></div>
+        <div class="form-group"><label class="form-label">Email *</label><input id="dm-e-email" type="email" class="form-control" value="${esc(d.email)}" required></div>
+        <div class="form-group"><label class="form-label">Phone *</label><input id="dm-e-phone" class="form-control" value="${esc(d.phone)}" required></div>
+        <div class="form-group"><label class="form-label">Donor Type</label>
+          <select id="dm-e-type" class="form-control">
+            ${['Individual', 'Corporate CSR', 'Trust/Foundation'].map(t => `<option ${d.donor_category === t ? 'selected' : ''}>${t}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Birthday</label><input id="dm-e-dob" type="date" class="form-control" value="${esc(d.dob || '')}"></div>
+        <div class="form-group"><label class="form-label">Address</label><input id="dm-e-addr" class="form-control" value="${esc(d.address || '')}"></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Update Donor</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-edit-donor-form').onsubmit = e => {
+      e.preventDefault();
+      d.full_name = document.getElementById('dm-e-name').value.trim();
+      d.email = document.getElementById('dm-e-email').value.trim();
+      d.phone = document.getElementById('dm-e-phone').value.trim();
+      d.donor_category = document.getElementById('dm-e-type').value;
+      d.dob = document.getElementById('dm-e-dob').value;
+      d.address = document.getElementById('dm-e-addr').value.trim();
+      saveDB(db);
+      closeDMModal();
+      notify('Donor profile updated.');
+      renderCurrentView();
+    };
+  };
+
+  window.dmToggleArchiveDonor = function (id) {
+    const db = getDB();
+    const d = db.donors.find(x => x.id === id);
+    if (!d) return;
+    d.archived = !d.archived;
+    saveDB(db);
+    notify(d.archived ? 'Donor archived.' : 'Donor restored.');
+    renderCurrentView();
+  };
+
+  window.dmDeleteDonor = function (id) {
+    if (!confirm('Permanently delete this donor profile? Existing donation records will be retained for audit consistency.')) return;
+    const db = getDB();
+    db.donors = db.donors.filter(x => x.id !== id);
+    saveDB(db);
+    notify('Donor profile deleted.');
+    renderCurrentView();
+  };
+
+  window.dmOpenDonorDetailModal = function (id) {
+    const db = getDB();
+    const d = db.donors.find(x => x.id === id);
+    if (!d) return;
+    const m = computeDonorMetrics(d, db);
+    const followups = (db.donor_followups || []).filter(f => f.donor_id === id);
+    openDMModal(`Donor Profile: ${d.full_name} (${d.donor_code})`, `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px;">
+        <div class="dm-mini-stat"><span>Total Donated</span><strong>${fmtINR(m.total)}</strong></div>
+        <div class="dm-mini-stat"><span>Donations</span><strong>${m.count}</strong></div>
+        <div class="dm-mini-stat"><span>Engagement</span><strong>${m.score}/100</strong></div>
+        <div class="dm-mini-stat"><span>Status</span><strong>${m.status}</strong></div>
+      </div>
+      <div style="font-size:12.5px;color:#475569;margin-bottom:12px;">
+        <strong>Email:</strong> ${esc(d.email)} · <strong>Phone:</strong> ${esc(d.phone)} · <strong>Birthday:</strong> ${esc(d.dob || '—')}<br>
+        <strong>Address:</strong> ${esc(d.address || '—')}
+      </div>
+      <h4 style="margin:10px 0 6px;">Donation History</h4>
+      <div class="table-responsive" style="max-height:220px;overflow:auto;">
+        <table class="data-table"><thead><tr><th>Receipt</th><th>Date</th><th>Project</th><th>Amount</th><th>Status</th></tr></thead>
+          <tbody>
+            ${m.donations.length === 0 ? '<tr><td colspan="5" class="empty-state">No donations yet.</td></tr>' : m.donations.map(x => `
+              <tr><td>${esc(x.receipt_no)}</td><td>${esc(x.donation_date)}</td><td>${esc(getProjectName(db, x.project_id))}</td><td><strong>${fmtINR(x.amount)}</strong></td><td>${esc(x.payment_status)}</td></tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${followups.length ? `<h4 style="margin:12px 0 6px;">Retention Follow-ups</h4><ul style="font-size:12px;color:#475569;padding-left:18px;">${followups.map(f => `<li>${esc(f.date)}: ${esc(f.note)} (${esc(f.outcome)})</li>`).join('')}</ul>` : ''}
+    `);
+  };
+
+  window.dmOpenRecordDonationModal = function () {
+    const db = getDB();
+    openDMModal('Record Donation', `
+      <form id="dm-rec-don-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Donor *</label>
+          <select id="dm-rd-donor" class="form-control" required>
+            ${db.donors.map(d => `<option value="${d.id}">${esc(d.full_name)} (${esc(d.donor_code)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Project *</label>
+          <select id="dm-rd-proj" class="form-control" required>
+            ${db.donor_projects.filter(p => p.status !== 'Archived').map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Amount (₹) *</label><input id="dm-rd-amt" type="number" min="1" step="any" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Date *</label><input id="dm-rd-date" type="date" value="${todayISO()}" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Payment Method</label>
+          <select id="dm-rd-method" class="form-control"><option>NEFT / Net Banking</option><option>UPI</option><option>Cheque</option><option>Bank Transfer</option></select>
+        </div>
+        <div class="form-group"><label class="form-label">Transaction Reference *</label><input id="dm-rd-ref" class="form-control" required placeholder="UTR / Ref #"></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Record & Generate Receipt</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-rec-don-form').onsubmit = e => {
+      e.preventDefault();
+      recordSharedDonation({
+        donor_id: Number(document.getElementById('dm-rd-donor').value),
+        project_id: Number(document.getElementById('dm-rd-proj').value),
+        amount: Number(document.getElementById('dm-rd-amt').value),
+        donation_date: document.getElementById('dm-rd-date').value,
+        payment_method: document.getElementById('dm-rd-method').value,
+        payment_reference: document.getElementById('dm-rd-ref').value.trim(),
+        payment_status: 'Verified'
+      });
+      closeDMModal();
+      renderCurrentView();
+    };
+  };
+
+  function recordSharedDonation(payload) {
+    const db = getDB();
+    const donor = db.donors.find(d => d.id === Number(payload.donor_id));
+    if (!donor) return null;
+    const nextId = db.donations.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+    const receiptNo = `REC-2026-${String(nextId).padStart(4, '0')}`;
+    const projName = getProjectName(db, payload.project_id);
+
+    const newDon = {
+      id: nextId,
+      receipt_no: receiptNo,
+      donor_id: donor.id,
+      donor_name: donor.full_name,
+      donor_code: donor.donor_code,
+      pan_number: donor.pan_number || '',
+      project_id: payload.project_id,
+      purpose_name: projName,
+      amount: Number(payload.amount),
+      donation_date: payload.donation_date || todayISO(),
+      payment_method: payload.payment_method || 'Bank Transfer',
+      payment_reference: payload.payment_reference || `REF-${Date.now()}`,
+      payment_status: payload.payment_status || 'Verified',
+      doc_status: 'Verified',
+      is_demo: Boolean(payload.is_demo)
+    };
+    db.donations.unshift(newDon);
+
+    // Sync to finance_records (consistent data source)
+    const fNext = db.finance_records.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+    db.finance_records.unshift({
+      id: fNext,
+      transaction_id: `TXN-2026-${String(fNext).padStart(3, '0')}`,
+      category: 'Donation Inflow',
+      amount: newDon.amount,
+      transaction_date: newDon.donation_date,
+      payment_status: newDon.payment_status === 'Verified' ? 'Completed' : newDon.payment_status,
+      reference_no: newDon.payment_reference,
+      related_donor_id: donor.id,
+      notes: `${payload.is_demo ? '[DEMO MODE] ' : ''}Donation from ${donor.full_name} for ${projName}`
+    });
+
+    // Auto-create sample receipt record
+    const cNext = db.donor_tax_certificates.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+    db.donor_tax_certificates.unshift({
+      id: cNext,
+      cert_number: `SMP-80G-${new Date().getFullYear()}-${String(cNext).padStart(4, '0')}`,
+      donor_id: donor.id,
+      donation_id: newDon.id,
+      eligible_amount: newDon.amount,
+      issue_date: newDon.donation_date,
+      is_sample: true,
+      status: 'Sample Generated'
+    });
+
+    // Update matching pending donation cycle if any
+    const monthKey = newDon.donation_date.slice(0, 7);
+    const cyc = db.donor_cycles.find(c => c.donor_id === donor.id && c.month === monthKey && c.status !== 'Completed');
+    if (cyc && newDon.payment_status === 'Verified') {
+      cyc.status = 'Completed';
+      cyc.donation_id = newDon.id;
+    }
+
+    saveDB(db);
+    notify(`Recorded ${fmtINR(newDon.amount)} (${receiptNo}) & updated analytics/reconciliation.`);
+    return newDon;
+  }
+
+  // ---------- 2. AUTO PAYMENT REMINDERS (EMAIL & SMS) ----------
+  function renderRemindersView(mount, db) {
+    const t = db.donor_templates;
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          'Auto Payment Reminders',
+          'Schedule monthly reminders via Email or SMS. Preview/simulation mode is active until a server-side provider is configured.',
+          `<button class="btn btn-primary" onclick="dmOpenScheduleReminderModal()">+ Schedule Reminder</button>`
+        )}
+
+        <div class="dm-notice">
+          <span class="material-icons-round">info</span>
+          <div><strong>Simulated Delivery Mode:</strong> Email & SMS reminders are logged locally with simulated delivery status. No external messages are sent without configured server-side provider credentials.</div>
+        </div>
+
+        <div class="card" style="margin-bottom:20px;">
+          <div class="card-header"><h3 class="card-title">Reminder History & Queue (${db.donor_reminders.length})</h3></div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Donor</th><th>Channel</th><th>Project</th><th>Amount</th><th>Due Date</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                ${db.donor_reminders.length === 0 ? `<tr><td colspan="7" class="empty-state">No reminders scheduled yet.</td></tr>` : db.donor_reminders.map(r => `
+                  <tr>
+                    <td><strong>${esc(r.donor_name)}</strong></td>
+                    <td><span class="badge badge-blue">${esc(r.channel)}</span></td>
+                    <td>${esc(getProjectName(db, r.project_id))}</td>
+                    <td>${fmtINR(r.amount)}</td>
+                    <td>${esc(r.due_date)}</td>
+                    <td><span class="dm-status dm-status-${r.status === 'Simulated Sent' ? 'active' : (r.status === 'Failed' ? 'lapsed' : 'inactive')}">${esc(r.status)}</span></td>
+                    <td>
+                      ${r.status !== 'Simulated Sent' ? `<button class="btn btn-secondary btn-sm" onclick="dmSendReminder(${r.id})">Send (Sim)</button>` : '<small style="color:#64748b;">Sent</small>'}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Email & SMS Reminder Templates</h3></div>
+          <div class="card-body form-grid">
+            <div class="form-group full-width"><label class="form-label">Email Template</label><textarea id="dm-tpl-pe" class="form-control" rows="2">${esc(t.payment_email)}</textarea></div>
+            <div class="form-group full-width"><label class="form-label">SMS Template</label><textarea id="dm-tpl-ps" class="form-control" rows="2">${esc(t.payment_sms)}</textarea></div>
+            <div class="form-group full-width"><button class="btn btn-primary" onclick="dmSaveTemplates()">Save Templates</button></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmOpenScheduleReminderModal = function () {
+    const db = getDB();
+    openDMModal('Schedule Payment Reminder', `
+      <form id="dm-rem-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Donor *</label><select id="dm-rm-donor" class="form-control">${db.donors.map(d => `<option value="${d.id}">${esc(d.full_name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Project</label><select id="dm-rm-proj" class="form-control">${db.donor_projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Channel *</label><select id="dm-rm-chan" class="form-control"><option value="Email">Email</option><option value="SMS">SMS</option><option value="Email + SMS">Email + SMS</option></select></div>
+        <div class="form-group"><label class="form-label">Amount (₹) *</label><input id="dm-rm-amt" type="number" min="1" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Due Date *</label><input id="dm-rm-date" type="date" value="${todayISO()}" class="form-control" required></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Schedule</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-rem-form').onsubmit = e => {
+      e.preventDefault();
+      const db2 = getDB();
+      const donorId = Number(document.getElementById('dm-rm-donor').value);
+      const dueDate = document.getElementById('dm-rm-date').value;
+      const channel = document.getElementById('dm-rm-chan').value;
+      // Duplicate prevention
+      if (db2.donor_reminders.some(x => x.donor_id === donorId && x.due_date === dueDate && x.channel === channel)) {
+        notify('Duplicate reminder prevented for this donor, date & channel.', 'error');
+        return;
+      }
+      const donor = db2.donors.find(x => x.id === donorId);
+      db2.donor_reminders.unshift({
+        id: Date.now(),
+        donor_id: donorId,
+        donor_name: donor ? donor.full_name : 'Donor',
+        project_id: Number(document.getElementById('dm-rm-proj').value),
+        channel,
+        amount: Number(document.getElementById('dm-rm-amt').value),
+        due_date: dueDate,
+        status: dueDate < todayISO() ? 'Overdue' : 'Scheduled'
+      });
+      saveDB(db2);
+      closeDMModal();
+      notify('Reminder scheduled.');
+      renderCurrentView();
+    };
+  };
+
+  window.dmSendReminder = function (id) {
+    const db = getDB();
+    const r = db.donor_reminders.find(x => x.id === id);
+    if (!r) return;
+    r.status = 'Simulated Sent';
+    db.donor_communications.unshift({
+      id: Date.now(),
+      donor_name: r.donor_name,
+      channel: r.channel,
+      type: 'Payment Reminder',
+      date: todayISO(),
+      status: 'Simulated Delivered',
+      preview: `Reminder for ${fmtINR(r.amount)} due ${r.due_date}.`
+    });
+    saveDB(db);
+    notify(`Reminder simulated via ${r.channel}.`);
+    renderCurrentView();
+  };
+
+  window.dmSaveTemplates = function () {
+    const db = getDB();
+    db.donor_templates.payment_email = document.getElementById('dm-tpl-pe').value;
+    db.donor_templates.payment_sms = document.getElementById('dm-tpl-ps').value;
+    saveDB(db);
+    notify('Templates saved.');
+  };
+
+  // ---------- 3. 80G RECEIPT AUTOMATION ----------
+  function renderReceiptsView(mount, db) {
+    const cfg = db.donor_config;
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          '80G Receipt Automation',
+          'Configurable NGO details and downloadable/printable receipts. Sample receipts are clearly marked and not legally valid tax certificates.',
+          `<button class="btn btn-secondary" onclick="dmOpenConfigModal()">Configure NGO Details</button>`
+        )}
+
+        <div class="dm-notice">
+          <span class="material-icons-round">gpp_maybe</span>
+          <div><strong>Sample Mode Active:</strong> Configure your official NGO name, PAN, and 80G registration number before issuing legally valid receipts. Unconfigured receipts display a clear <em>SAMPLE RECEIPT</em> watermark.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Receipt History (${db.donations.length})</h3></div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Receipt No</th><th>Donor</th><th>Amount</th><th>Date</th><th>Reference</th><th>Type</th><th>Action</th></tr></thead>
+              <tbody>
+                ${db.donations.map(don => `
+                  <tr>
+                    <td><strong>${esc(don.receipt_no)}</strong></td>
+                    <td>${esc(don.donor_name || 'Donor')}</td>
+                    <td><strong>${fmtINR(don.amount)}</strong></td>
+                    <td>${esc(don.donation_date)}</td>
+                    <td><code>${esc(don.payment_reference || 'N/A')}</code></td>
+                    <td><span class="badge badge-yellow">${cfg.ngo_80g_reg ? 'Configured' : 'SAMPLE RECEIPT'}</span></td>
+                    <td><button class="btn btn-primary btn-sm" onclick="dmPrintReceipt(${don.id})">Print / PDF</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmOpenConfigModal = function () {
+    const cfg = getDB().donor_config;
+    openDMModal('Configure NGO Receipt Details', `
+      <form id="dm-cfg-form" class="form-grid">
+        <div class="form-group full-width"><label class="form-label">NGO Legal Name</label><input id="dm-c-name" class="form-control" value="${esc(cfg.ngo_name)}"></div>
+        <div class="form-group full-width"><label class="form-label">Registered Address</label><input id="dm-c-addr" class="form-control" value="${esc(cfg.ngo_address)}"></div>
+        <div class="form-group"><label class="form-label">NGO PAN (Optional)</label><input id="dm-c-pan" class="form-control" value="${esc(cfg.ngo_pan)}"></div>
+        <div class="form-group"><label class="form-label">80G Reg Number (Optional)</label><input id="dm-c-reg" class="form-control" value="${esc(cfg.ngo_80g_reg)}"></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-cfg-form').onsubmit = e => {
+      e.preventDefault();
+      const db = getDB();
+      db.donor_config.ngo_name = document.getElementById('dm-c-name').value.trim();
+      db.donor_config.ngo_address = document.getElementById('dm-c-addr').value.trim();
+      db.donor_config.ngo_pan = document.getElementById('dm-c-pan').value.trim();
+      db.donor_config.ngo_80g_reg = document.getElementById('dm-c-reg').value.trim();
+      db.donor_config.is_sample_mode = !db.donor_config.ngo_80g_reg;
+      saveDB(db);
+      closeDMModal();
+      notify('NGO details saved.');
+      renderCurrentView();
+    };
+  };
+
+  window.dmPrintReceipt = function (donationId) {
+    const db = getDB();
+    const don = db.donations.find(x => x.id === donationId);
+    if (!don) return;
+    const cfg = db.donor_config;
+    const isSample = !cfg.ngo_80g_reg;
+    const w = window.open('', '_blank', 'width=800,height=650');
+    if (!w) { notify('Please allow popups to print PDF receipt.', 'error'); return; }
+    w.document.write(`<!DOCTYPE html><html><head><title>${esc(don.receipt_no)}</title>
+      <style>body{font-family:Arial,sans-serif;padding:36px;color:#0f172a}.box{border:2px solid #ea580c;border-radius:12px;padding:28px;position:relative}.wm{color:#dc2626;border:1px solid #dc2626;display:inline-block;padding:4px 10px;border-radius:6px;font-weight:bold;font-size:12px;margin-bottom:12px}.row{display:flex;justify-content:space-between;margin:8px 0;font-size:14px}.amt{font-size:28px;font-weight:900;color:#ea580c;margin:16px 0}</style>
+      </head><body><div class="box">
+      ${isSample ? '<div class="wm">SAMPLE RECEIPT – NOT A LEGALLY VALID TAX CERTIFICATE</div>' : ''}
+      <h2 style="margin:0;">${esc(cfg.ngo_name)}</h2>
+      <p style="font-size:12px;color:#475569;">${esc(cfg.ngo_address)}${cfg.ngo_pan ? ` | PAN: ${esc(cfg.ngo_pan)}` : ''}${cfg.ngo_80g_reg ? ` | 80G: ${esc(cfg.ngo_80g_reg)}` : ''}</p>
+      <hr>
+      <div class="row"><span><strong>Receipt No:</strong> ${esc(don.receipt_no)}</span><span><strong>Date:</strong> ${esc(don.donation_date)}</span></div>
+      <div class="row"><span><strong>Donor:</strong> ${esc(don.donor_name)} (${esc(don.donor_code || '')})</span><span><strong>Reference:</strong> ${esc(don.payment_reference || 'N/A')}</span></div>
+      <div class="row"><span><strong>Project:</strong> ${esc(getProjectName(db, don.project_id))}</span><span><strong>Method:</strong> ${esc(don.payment_method || 'Bank Transfer')}</span></div>
+      <div class="amt">${fmtINR(don.amount)}</div>
+      <p style="font-size:12px;color:#64748b;">Generated from MindSkills ERP local data.</p>
+      <button onclick="window.print()" style="margin-top:16px;padding:8px 16px;">Print / Save as PDF</button>
+      </div></body></html>`);
+    w.document.close();
+  };
+
+  // ---------- 4. REPORTS & ANALYTICS ----------
+  function renderAnalyticsView(mount, db) {
+    const filtered = db.donations.filter(d => {
+      if (dmState.projectFilter !== 'ALL' && String(d.project_id) !== dmState.projectFilter) return false;
+      if (dmState.dateFrom && d.donation_date < dmState.dateFrom) return false;
+      if (dmState.dateTo && d.donation_date > dmState.dateTo) return false;
+      return true;
+    });
+    const total = filtered.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    const activeCount = db.donors.filter(d => computeDonorMetrics(d, db).status === 'Active').length;
+    const retentionRate = db.donors.length ? Math.round((activeCount / db.donors.length) * 100) : 0;
+
+    // Project breakdown
+    const projTotals = db.donor_projects.map(p => ({
+      name: p.name,
+      amount: filtered.filter(d => Number(d.project_id) === p.id).reduce((s, x) => s + (Number(x.amount) || 0), 0)
+    }));
+    const maxProj = Math.max(1, ...projTotals.map(x => x.amount));
+
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('Reports & Analytics', 'All metrics and charts are calculated dynamically from the shared local database.', `<button class="btn btn-secondary" onclick="dmExportAnalytics()">Export Report CSV</button>`)}
+        <div class="dm-toolbar">
+          <select class="form-control" style="max-width:220px;" onchange="dmSetFilter('projectFilter', this.value)">
+            <option value="ALL">All Projects</option>
+            ${db.donor_projects.map(p => `<option value="${p.id}" ${String(dmState.projectFilter) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          <input type="date" class="form-control" style="max-width:170px;" value="${esc(dmState.dateFrom)}" onchange="dmSetFilter('dateFrom', this.value)">
+          <input type="date" class="form-control" style="max-width:170px;" value="${esc(dmState.dateTo)}" onchange="dmSetFilter('dateTo', this.value)">
+        </div>
+        <div class="dm-kpi-row">
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Total Donors</div><div class="dm-kpi-value">${db.donors.length}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Filtered Donations</div><div class="dm-kpi-value">${filtered.length}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Collected Amount</div><div class="dm-kpi-value">${fmtINR(total)}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Retention Rate</div><div class="dm-kpi-value">${retentionRate}%</div></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Project-wise Collections</h3></div>
+          <div class="card-body">
+            ${projTotals.map(p => `
+              <div style="margin-bottom:14px;">
+                <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:4px;"><span>${esc(p.name)}</span><span>${fmtINR(p.amount)}</span></div>
+                <div style="background:#f1f5f9;border-radius:8px;height:14px;overflow:hidden;"><div style="background:#ea580c;height:100%;width:${Math.round((p.amount / maxProj) * 100)}%;"></div></div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmExportAnalytics = function () {
+    const db = getDB();
+    downloadCSV('donor_analytics_report.csv', db.donations.map(d => ({
+      Receipt: d.receipt_no, Donor: d.donor_name, Project: getProjectName(db, d.project_id), Amount: d.amount, Date: d.donation_date, Status: d.payment_status
+    })));
+  };
+
+  // ---------- 5. DONOR RETENTION TOOLS ----------
+  function renderRetentionView(mount, db) {
+    const items = db.donors.map(d => ({ d, m: computeDonorMetrics(d, db) }));
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('Donor Retention Tools', 'Monitor inactive & lapsed donors, engagement scores, and log re-engagement follow-ups.')}
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Donor</th><th>Status</th><th>Last Donation</th><th>Days Since</th><th>Engagement</th><th>Total Given</th><th>Follow-up</th></tr></thead>
+              <tbody>
+                ${items.map(({ d, m }) => `
+                  <tr>
+                    <td><strong>${esc(d.full_name)}</strong><br><small style="color:#64748b;">${esc(d.donor_code)}</small></td>
+                    <td><span class="dm-status dm-status-${m.status.toLowerCase()}">${m.status}</span></td>
+                    <td>${m.lastDate || 'Never'}</td>
+                    <td>${m.daysSinceLast === 9999 ? '—' : m.daysSinceLast + ' days'}</td>
+                    <td><strong>${m.score}/100</strong></td>
+                    <td>${fmtINR(m.total)}</td>
+                    <td><button class="btn btn-secondary btn-sm" onclick="dmAddFollowup(${d.id})">+ Log Follow-up</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmAddFollowup = function (donorId) {
+    const note = prompt('Enter follow-up note / re-engagement plan:');
+    if (!note) return;
+    const db = getDB();
+    db.donor_followups.unshift({ id: Date.now(), donor_id: donorId, date: todayISO(), note, outcome: 'Logged' });
+    saveDB(db);
+    notify('Follow-up recorded inside donor profile.');
+  };
+
+  // ---------- 6. BIRTHDAY AUTOMATION ----------
+  function renderBirthdaysView(mount, db) {
+    const todayMD = todayISO().slice(5);
+    const list = db.donors.filter(d => d.dob).map(d => ({ d, md: String(d.dob).slice(5), isToday: String(d.dob).slice(5) === todayMD }));
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('Birthday Automation', 'Track today\'s and upcoming donor birthdays, send simulated Email/SMS greetings, and track gifts.')}
+        <div class="dm-notice"><span class="material-icons-round">info</span><div>Automatic background sending requires a server while the browser is closed. In local browser mode, greetings are simulated and logged here.</div></div>
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Donor</th><th>Birthday</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${list.length === 0 ? '<tr><td colspan="4" class="empty-state">No donor birthdays recorded yet.</td></tr>' : list.map(({ d, isToday }) => `
+                  <tr>
+                    <td><strong>${esc(d.full_name)}</strong><br><small>${esc(d.email)} · ${esc(d.phone)}</small></td>
+                    <td>${esc(d.dob)}</td>
+                    <td>${isToday ? '<span class="badge badge-green">Today!</span>' : '<span class="badge badge-blue">Upcoming</span>'}</td>
+                    <td>
+                      <button class="btn btn-primary btn-sm" onclick="dmSendBirthday(${d.id}, 'Email')">Email Greeting (Sim)</button>
+                      <button class="btn btn-secondary btn-sm" onclick="dmSendBirthday(${d.id}, 'SMS')">SMS Greeting (Sim)</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmSendBirthday = function (donorId, channel) {
+    const db = getDB();
+    const d = db.donors.find(x => x.id === donorId);
+    if (!d) return;
+    db.donor_birthday_gifts.unshift({ id: Date.now(), donor_id: donorId, donor_name: d.full_name, channel, date: todayISO(), status: 'Simulated Sent' });
+    db.donor_communications.unshift({ id: Date.now(), donor_name: d.full_name, channel, type: 'Birthday Greeting', date: todayISO(), status: 'Simulated Delivered', preview: `Happy Birthday ${d.full_name}!` });
+    saveDB(db);
+    notify(`Birthday greeting simulated via ${channel} for ${d.full_name}.`);
+  };
+
+  // ---------- 7. PAYMENT GATEWAY INTEGRATION (RAZORPAY DEMO MODE) ----------
+  function renderGatewayView(mount, db) {
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          'Payment Gateway Integration (DEMO MODE)',
+          'Simulated Razorpay-style payment workflow. No real money is collected and no live credentials are used.',
+          `<button class="btn btn-primary" onclick="dmCreateDemoPayment()">+ Create Demo Payment Request</button>`
+        )}
+        <div class="dm-notice" style="background:#fff7ed;border-color:#fdba74;color:#9a3412;">
+          <span class="material-icons-round">warning</span>
+          <div><strong>RAZORPAY DEMO MODE ONLY:</strong> All payment links and transactions below are 100% simulated for ERP testing. Never collect real money here.</div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Demo Payment Requests (${db.donor_demo_payments.length})</h3></div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Demo Txn ID</th><th>Donor</th><th>Project</th><th>Amount</th><th>Status</th><th>Simulate Outcome</th></tr></thead>
+              <tbody>
+                ${db.donor_demo_payments.length === 0 ? '<tr><td colspan="6" class="empty-state">No demo payment requests yet. Click "+ Create Demo Payment Request".</td></tr>' : db.donor_demo_payments.map(p => `
+                  <tr>
+                    <td><code>${esc(p.txn_id)}</code></td>
+                    <td><strong>${esc(p.donor_name)}</strong></td>
+                    <td>${esc(getProjectName(db, p.project_id))}</td>
+                    <td><strong>${fmtINR(p.amount)}</strong></td>
+                    <td><span class="dm-status dm-status-${p.status === 'Success' ? 'active' : (p.status === 'Failed' ? 'lapsed' : 'inactive')}">${esc(p.status)}</span></td>
+                    <td>
+                      ${p.status === 'Pending' ? `
+                        <button class="btn btn-primary btn-sm" onclick="dmSimulatePayment('${p.txn_id}', 'Success')">Simulate Success</button>
+                        <button class="btn btn-secondary btn-sm" style="color:#b91c1c;" onclick="dmSimulatePayment('${p.txn_id}', 'Failed')">Simulate Fail</button>
+                      ` : '<small style="color:#64748b;">Processed (Demo)</small>'}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmCreateDemoPayment = function () {
+    const db = getDB();
+    openDMModal('Create Demo Payment Request (DEMO MODE)', `
+      <form id="dm-demo-pay-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Donor *</label><select id="dm-dp-donor" class="form-control">${db.donors.map(d => `<option value="${d.id}">${esc(d.full_name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Project *</label><select id="dm-dp-proj" class="form-control">${db.donor_projects.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+        <div class="form-group full-width"><label class="form-label">Amount (₹) *</label><input id="dm-dp-amt" type="number" min="1" class="form-control" required placeholder="e.g. 5000"></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Generate Demo Link</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-demo-pay-form').onsubmit = e => {
+      e.preventDefault();
+      const db2 = getDB();
+      const donorId = Number(document.getElementById('dm-dp-donor').value);
+      const donor = db2.donors.find(d => d.id === donorId);
+      const txnId = `DEMO-RZP-${Date.now().toString().slice(-6)}`;
+      db2.donor_demo_payments.unshift({
+        txn_id: txnId,
+        donor_id: donorId,
+        donor_name: donor ? donor.full_name : 'Donor',
+        project_id: Number(document.getElementById('dm-dp-proj').value),
+        amount: Number(document.getElementById('dm-dp-amt').value),
+        status: 'Pending',
+        created_at: todayISO()
+      });
+      saveDB(db2);
+      closeDMModal();
+      notify(`Demo payment link generated: ${txnId}`);
+      renderCurrentView();
+    };
+  };
+
+  window.dmSimulatePayment = function (txnId, outcome) {
+    const db = getDB();
+    const p = db.donor_demo_payments.find(x => x.txn_id === txnId);
+    if (!p) return;
+    p.status = outcome;
+    saveDB(db);
+    if (outcome === 'Success') {
+      recordSharedDonation({
+        donor_id: p.donor_id,
+        project_id: p.project_id,
+        amount: p.amount,
+        donation_date: todayISO(),
+        payment_method: 'Razorpay DEMO MODE',
+        payment_reference: p.txn_id,
+        payment_status: 'Verified',
+        is_demo: true
+      });
+    } else {
+      notify(`Demo transaction ${txnId} simulated as FAILED.`, 'error');
+    }
+    renderCurrentView();
+  };
+
+  // ---------- 8. EXPORT & RECONCILIATION ----------
+  function renderExportView(mount, db) {
+    const refCounts = {};
+    db.donations.forEach(d => {
+      const k = d.payment_reference || '';
+      if (k) refCounts[k] = (refCounts[k] || 0) + 1;
+    });
+    const finRefs = new Set(db.finance_records.map(f => f.reference_no));
+    const reconRows = db.donations.map(d => ({
+      d,
+      duplicate: (refCounts[d.payment_reference] || 0) > 1,
+      matched: finRefs.has(d.payment_reference) || finRefs.has(d.receipt_no)
+    }));
+
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader(
+          'Export & Reconciliation',
+          'Export live donor, donation & payment CSV/Excel files and identify matched, unmatched, or duplicate references.',
+          `<button class="btn btn-primary" onclick="dmExportDonorsCSV()">Export Donors</button>
+           <button class="btn btn-secondary" onclick="dmExportDonationsCSV()">Export Donations</button>`
+        )}
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Payment Reconciliation Table</h3></div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Receipt</th><th>Donor</th><th>Amount</th><th>Date</th><th>Reference</th><th>Reconciliation</th></tr></thead>
+              <tbody>
+                ${reconRows.map(({ d, duplicate, matched }) => `
+                  <tr>
+                    <td><strong>${esc(d.receipt_no)}</strong></td>
+                    <td>${esc(d.donor_name)}</td>
+                    <td>${fmtINR(d.amount)}</td>
+                    <td>${esc(d.donation_date)}</td>
+                    <td><code>${esc(d.payment_reference || 'N/A')}</code></td>
+                    <td>${duplicate ? '<span class="badge badge-yellow">Duplicate Ref</span>' : (matched ? '<span class="badge badge-green">Matched</span>' : '<span class="badge badge-blue">Unmatched</span>')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmExportDonorsCSV = function () {
+    const db = getDB();
+    downloadCSV('donors_export.csv', db.donors.map(d => {
+      const m = computeDonorMetrics(d, db);
+      return { ID: d.donor_code, Name: d.full_name, Email: d.email, Phone: d.phone, Type: d.donor_category, TotalDonated: m.total, Donations: m.count, Status: m.status };
+    }));
+  };
+
+  window.dmExportDonationsCSV = function () {
+    const db = getDB();
+    downloadCSV('donations_export.csv', db.donations.map(d => ({
+      Receipt: d.receipt_no, Donor: d.donor_name, Project: getProjectName(db, d.project_id), Amount: d.amount, Date: d.donation_date, Method: d.payment_method, Reference: d.payment_reference, Status: d.payment_status
+    })));
+  };
+
+  // ---------- 9. MULTI-PROJECT SUPPORT ----------
+  function renderProjectsView(mount, db) {
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('Multi-Project Support', 'Create projects, track targets vs collected amounts, and manage project status.', `<button class="btn btn-primary" onclick="dmOpenAddProjectModal()">+ New Project</button>`)}
+        <div class="dm-card-grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));">
+          ${db.donor_projects.map(p => {
+            const collected = db.donations.filter(d => Number(d.project_id) === p.id).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+            const pct = p.target_amount > 0 ? Math.min(100, Math.round((collected / p.target_amount) * 100)) : 0;
+            return `
+              <div class="card" style="padding:18px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <code style="color:#ea580c;font-weight:800;">${esc(p.code)}</code>
+                  <span class="badge ${p.status === 'Active' ? 'badge-green' : 'badge-gray'}">${esc(p.status)}</span>
+                </div>
+                <h3 style="margin:8px 0 4px;font-size:16px;">${esc(p.name)}</h3>
+                <p style="font-size:12px;color:#64748b;margin-bottom:12px;">${esc(p.description || '')}</p>
+                <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700;"><span>${fmtINR(collected)}</span><span style="color:#64748b;">Target: ${fmtINR(p.target_amount)}</span></div>
+                <div style="background:#f1f5f9;border-radius:8px;height:10px;overflow:hidden;margin:6px 0 10px;"><div style="background:#ea580c;height:100%;width:${pct}%;"></div></div>
+                <small style="color:#64748b;">${pct}% achieved</small>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmOpenAddProjectModal = function () {
+    openDMModal('Create New Project', `
+      <form id="dm-prj-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Project Name *</label><input id="dm-p-name" class="form-control" required></div>
+        <div class="form-group"><label class="form-label">Target Amount (₹) *</label><input id="dm-p-target" type="number" min="1" class="form-control" required></div>
+        <div class="form-group full-width"><label class="form-label">Description</label><textarea id="dm-p-desc" class="form-control" rows="2"></textarea></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Project</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-prj-form').onsubmit = e => {
+      e.preventDefault();
+      const db = getDB();
+      const nextId = db.donor_projects.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+      db.donor_projects.push({
+        id: nextId,
+        code: `PRJ-${String(nextId).padStart(2, '0')}`,
+        name: document.getElementById('dm-p-name').value.trim(),
+        target_amount: Number(document.getElementById('dm-p-target').value),
+        description: document.getElementById('dm-p-desc').value.trim(),
+        status: 'Active'
+      });
+      saveDB(db);
+      closeDMModal();
+      notify('Project created.');
+      renderCurrentView();
+    };
+  };
+
+  // ---------- 10. DONATION CYCLE TRACKING ----------
+  function renderCyclesView(mount, db) {
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('Donation Cycle Tracking', 'Track monthly donor cycles, prevent duplicate cycles, and auto-complete on verified payments.', `<button class="btn btn-primary" onclick="dmOpenAddCycleModal()">+ Add Monthly Cycle</button>`)}
+        <div class="card">
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Donor</th><th>Cycle Month</th><th>Expected Amount</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody>
+                ${db.donor_cycles.length === 0 ? '<tr><td colspan="5" class="empty-state">No donation cycles created yet.</td></tr>' : db.donor_cycles.map(c => `
+                  <tr>
+                    <td><strong>${esc(c.donor_name)}</strong></td>
+                    <td>${esc(c.month)}</td>
+                    <td>${fmtINR(c.expected_amount)}</td>
+                    <td><span class="dm-status dm-status-${c.status === 'Completed' ? 'active' : (c.status === 'Missed' ? 'lapsed' : 'inactive')}">${esc(c.status)}</span></td>
+                    <td>${c.status !== 'Completed' ? `<button class="btn btn-secondary btn-sm" onclick="dmMarkCycle(${c.id}, 'Completed')">Mark Completed</button>` : '—'}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.dmOpenAddCycleModal = function () {
+    const db = getDB();
+    openDMModal('Add Monthly Donation Cycle', `
+      <form id="dm-cyc-form" class="form-grid">
+        <div class="form-group"><label class="form-label">Donor *</label><select id="dm-cy-donor" class="form-control">${db.donors.map(d => `<option value="${d.id}">${esc(d.full_name)}</option>`).join('')}</select></div>
+        <div class="form-group"><label class="form-label">Month *</label><input id="dm-cy-month" type="month" value="${todayISO().slice(0, 7)}" class="form-control" required></div>
+        <div class="form-group full-width"><label class="form-label">Expected Amount (₹) *</label><input id="dm-cy-amt" type="number" min="1" class="form-control" required></div>
+        <div class="form-group full-width" style="display:flex;justify-content:flex-end;gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Cycle</button>
+        </div>
+      </form>
+    `);
+    document.getElementById('dm-cyc-form').onsubmit = e => {
+      e.preventDefault();
+      const db2 = getDB();
+      const donorId = Number(document.getElementById('dm-cy-donor').value);
+      const month = document.getElementById('dm-cy-month').value;
+      if (db2.donor_cycles.some(x => x.donor_id === donorId && x.month === month)) {
+        notify('Duplicate cycle prevented for this donor and month.', 'error');
+        return;
+      }
+      const d = db2.donors.find(x => x.id === donorId);
+      db2.donor_cycles.unshift({ id: Date.now(), donor_id: donorId, donor_name: d ? d.full_name : 'Donor', month, expected_amount: Number(document.getElementById('dm-cy-amt').value), status: 'Pending' });
+      saveDB(db2);
+      closeDMModal();
+      notify('Monthly cycle added.');
+      renderCurrentView();
+    };
+  };
+
+  window.dmMarkCycle = function (id, status) {
+    const db = getDB();
+    const c = db.donor_cycles.find(x => x.id === id);
+    if (c) { c.status = status; saveDB(db); }
+    notify(`Cycle marked as ${status}.`);
+    renderCurrentView();
+  };
+
+  // ---------- 11. 100% FREE FOR NGOs ----------
+  function renderFreeInfoView(mount) {
+    mount.innerHTML = `
+      <div class="dm-container">
+        ${renderHeader('100% Free for NGOs', 'Built for charitable trusts and nonprofits with zero software subscription fees.')}
+        <div class="card" style="padding:28px;max-width:820px;">
+          <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
+            <div class="dm-feature-icon" style="margin:0;"><span class="material-icons-round">volunteer_activism</span></div>
+            <div><h2 style="margin:0;">No Subscription or Hidden Software Fees</h2><p style="color:#64748b;margin:2px 0 0;">All 11 Donor Management features are included free of charge.</p></div>
+          </div>
+          <ul style="line-height:1.9;color:#334155;padding-left:20px;">
+            <li>Unlimited local donor profiles, projects, and donation records.</li>
+            <li>No per-seat or monthly ERP license fees.</li>
+            <li>Email/SMS reminders, birthday tracking, receipts, analytics, and reconciliation included.</li>
+            <li><strong>Transparency note:</strong> Third-party service fees (such as live payment gateway transaction fees, SMS carrier charges, or email provider plans) may still apply if you connect external providers.</li>
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+})();

@@ -1340,3 +1340,38 @@ textarea.form-control {
     grid-template-columns: 1fr !important;
   }
 }
+
+/* =========================================================================
+   MINDSKILLS DONOR MANAGEMENT SYSTEM – 4-COLUMN CARD GRID (SCOPED .dm-*)
+   ========================================================================= */
+.dm-container { padding: 4px 0 28px; }
+.dm-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.dm-title { font-size: 24px; font-weight: 800; color: #0f172a; margin: 0; }
+.dm-subtitle { font-size: 13px; color: #64748b; margin: 4px 0 0; }
+.dm-header-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.dm-back-btn { background: none; border: none; color: #ea580c; font-weight: 700; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 0; margin-bottom: 6px; }
+.dm-kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin-bottom: 20px; }
+.dm-kpi-card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px 16px; box-shadow: 0 2px 10px rgba(0,0,0,0.03); }
+.dm-kpi-label { font-size: 11.5px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.4px; }
+.dm-kpi-value { font-size: 22px; font-weight: 800; color: #0f172a; margin-top: 4px; }
+.dm-card-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1100px) { .dm-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .dm-card-grid { grid-template-columns: 1fr; } }
+.dm-feature-card { background: #ffffff; border: 1px solid #e5e7eb; border-radius: 16px; padding: 20px; text-align: left; cursor: pointer; transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease; box-shadow: 0 2px 12px rgba(15,23,42,0.04); display: flex; flex-direction: column; }
+.dm-feature-card:hover { transform: translateY(-3px); border-color: #fdba74; box-shadow: 0 12px 24px rgba(234,88,12,0.09); }
+.dm-feature-icon { width: 46px; height: 46px; border-radius: 12px; background: #fff7ed; color: #ea580c; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 14px; }
+.dm-feature-icon .material-icons-round { font-size: 24px; }
+.dm-feature-title { font-size: 15.5px; font-weight: 800; color: #0f172a; margin: 0 0 6px; }
+.dm-feature-desc { font-size: 12.5px; color: #64748b; line-height: 1.45; margin: 0; }
+.dm-toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.dm-search { max-width: 320px; }
+.dm-notice { display: flex; align-items: flex-start; gap: 10px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 12px 14px; border-radius: 12px; font-size: 12.5px; margin-bottom: 16px; }
+.dm-score-bar { width: 70px; height: 6px; background: #e2e8f0; border-radius: 6px; overflow: hidden; margin-bottom: 2px; }
+.dm-score-bar > div { height: 100%; background: #ea580c; }
+.dm-status { display: inline-block; padding: 3px 9px; border-radius: 12px; font-size: 11px; font-weight: 700; }
+.dm-status-active { background: #dcfce7; color: #166534; }
+.dm-status-inactive { background: #fef9c3; color: #854d0e; }
+.dm-status-lapsed { background: #fee2e2; color: #991b1b; }
+.dm-status-archived { background: #e2e8f0; color: #475569; }
+.dm-mini-stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; font-size: 11.5px; color: #64748b; display: flex; flex-direction: column; }
+.dm-mini-stat strong { font-size: 16px; color: #0f172a; margin-top: 2px; }

@@ -2471,7 +2471,7 @@ window.submitFounderDecision = async function (id) {
 };
 
 // 3.4 Donor & Donation Management (Admin)
-async function renderAdminDonors(mount) {
+async function renderAdminDonors(mount) { if (typeof window.renderDonorModuleHub === 'function') { window.renderDonorModuleHub(mount); return; }
   const dRes = await api('/api/admin/donors');
   const donRes = await api('/api/admin/donations');
   const donors = dRes.donors || [];
