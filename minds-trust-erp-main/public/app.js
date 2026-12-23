@@ -3940,7 +3940,7 @@ async function renderStudentProfileSettingsView(mount) {
 // =========================================================================
 // 5. DONOR PORTAL DASHBOARD (with 20-Day Update Window)
 // =========================================================================
-async function renderDonorDashboard(mount) {
+async function renderDonorDashboard(mount) { if (typeof window.renderDonorModuleHub === 'function') { window.renderDonorModuleHub(mount); return; }
   mount.innerHTML = `<div style="text-align:center; padding:40px;">Loading Donor Portfolio...</div>`;
   const res = await api('/api/donor/dashboard');
   const d = res.donor;
