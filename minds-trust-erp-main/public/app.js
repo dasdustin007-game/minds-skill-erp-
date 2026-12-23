@@ -356,12 +356,14 @@ function renderPortalShell(container) {
     ];
   } else if (portal === 'DONOR') {
     menuItems = [
-      { id: 'dashboard', label: 'Donor Overview', icon: 'dashboard' },
-      { id: 'contribute', label: 'Submit Donation', icon: 'payments' },
-      { id: 'history', label: 'Donation History & Window', icon: 'history' },
-      { id: 'tax_certs', label: '80G Tax Exemption', icon: 'receipt_long' },
-      { id: 'impact', label: 'Welfare Impact Updates', icon: 'eco' },
-      { id: 'profile', label: 'Profile & Security', icon: 'settings' }
+      { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+      { id: 'profile', label: 'My Profile', icon: 'person' },
+      { id: 'donate', label: 'Make a Donation', icon: 'volunteer_activism' },
+      { id: 'my_donations', label: 'My Donations', icon: 'history' },
+      { id: 'my_receipts', label: 'My 80G Receipts', icon: 'receipt_long' },
+      { id: 'recurring', label: 'Recurring Donations', icon: 'autorenew' },
+      { id: 'notifications', label: 'Notifications', icon: 'notifications' },
+      { id: 'support', label: 'Support & Contact', icon: 'support_agent' }
     ];
   } else if (portal === 'TRAINER') {
     menuItems = [
@@ -528,12 +530,14 @@ function renderPortalView() {
       profile: renderStudentProfileSettingsView
     },
     DONOR: {
-      dashboard: renderDonorDashboard,
-      contribute: renderDonorContributeView,
-      history: renderDonorHistoryView,
-      tax_certs: renderDonorTaxCertsView,
-      impact: renderDonorImpactView,
-      profile: renderDonorProfileSettingsView
+      dashboard: (mount) => window.dpRenderDashboard(mount),
+      profile: (mount) => window.dpRenderProfile(mount),
+      donate: (mount) => window.dpRenderDonate(mount),
+      my_donations: (mount) => window.dpRenderMyDonations(mount),
+      my_receipts: (mount) => window.dpRenderMyReceipts(mount),
+      recurring: (mount) => window.dpRenderRecurring(mount),
+      notifications: (mount) => window.dpRenderNotifications(mount),
+      support: (mount) => window.dpRenderSupport(mount)
     },
     TRAINER: {
       dashboard: renderTrainerDashboard,
