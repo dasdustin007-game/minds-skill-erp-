@@ -227,7 +227,7 @@
     { id: 'reminders', icon: 'notifications_active', title: 'Auto Payment Reminders', desc: 'Upcoming & overdue reminders via Email and SMS (simulated).' },
     { id: 'receipts', icon: 'receipt_long', title: '80G Receipt Automation', desc: 'Unique receipt numbers, verification & printable PDF sample receipts.' },
     { id: 'analytics', icon: 'bar_chart', title: 'Reports & Analytics', desc: 'Live KPIs, monthly/annual collections, retention & project charts.' },
-    { id: 'retention', icon: 'loyalty', title: 'Donor Retention Tools', desc: 'Identify inactive/lapsed donors, follow-ups & re-engagement.' },
+    { id: 'retention', icon: 'event_repeat', title: 'Donation Reminder Hub', desc: 'Track donation anniversaries & send appreciation reminders via Email/SMS.' },
     { id: 'birthdays', icon: 'cake', title: 'Birthday Automation', desc: 'Today & upcoming birthdays, greetings & gift tracking.' },
     { id: 'gateway', icon: 'payments', title: 'Payment Gateway Integration', desc: 'Razorpay DEMO MODE workflow for simulated test payments.' },
     { id: 'export', icon: 'file_download', title: 'Export & Reconciliation', desc: 'Excel/CSV exports, matched/unmatched & duplicate detection.' },
@@ -619,6 +619,11 @@
       cyc.donation_id = newDon.id;
     }
 
+    // Auto-create anniversary tracking record for successful donations only
+    if (newDon.payment_status === 'Verified' || newDon.payment_status === 'Approved') {
+      syncAnniversaryRecords(db);
+    }
+
     saveDB(db);
     notify(`Recorded ${fmtINR(newDon.amount)} (${receiptNo}) & updated analytics/reconciliation.`);
     return newDon;
@@ -900,43 +905,400 @@
     })));
   };
 
-  // ---------- 5. DONOR RETENTION TOOLS ----------
+  // ---------- 5. DONATION REMINDER HUB (REPLACES DONOR RETENTION TOOLS) ----------
+  const hubState = {
+    tab: 'upcoming',
+    rangeFilter: 'ALL',
+    customFrom: '',
+    customTo: '',
+    historySearch: '',
+    historyStatus: 'ALL'
+  };
+
+  function isLeapYear(y) {
+    return (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+  }
+
+  function parseYMD(str) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(str || ''));
+    if (!m) return null;
+    return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) };
+  }
+
+  function toYMD(y, m, d) {
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function diffDaysYMD(fromYMD, toYMD) {
+    const a = parseYMD(fromYMD);
+    const b = parseYMD(toYMD);
+    if (!a || !b) return 0;
+    const t1 = Date.UTC(a.y, a.m - 1, a.d);
+    const t2 = Date.UTC(b.y, b.m - 1, b.d);
+    return Math.round((t2 - t1) / 86400000);
+  }
+
+  function getNextAnniversaryDate(origDateStr, refDateStr) {
+    const orig = parseYMD(origDateStr);
+    const ref = parseYMD(refDateStr || todayISO());
+    if (!orig || !ref) return origDateStr || todayISO();
+    const calcForYear = year => {
+      const day = (orig.m === 2 && orig.d === 29 && !isLeapYear(year)) ? 28 : orig.d;
+      return toYMD(year, orig.m, day);
+    };
+    let year = Math.max(orig.y + 1, ref.y);
+    let candidate = calcForYear(year);
+    if (candidate < toYMD(ref.y, ref.m, ref.d)) {
+      year += 1;
+      candidate = calcForYear(year);
+    }
+    return candidate;
+  }
+
+  function ensureReminderHubCollections(db) {
+    let changed = false;
+    if (!Array.isArray(db.donor_anniversaries)) {
+      db.donor_anniversaries = [];
+      changed = true;
+    }
+    if (!Array.isArray(db.donor_anniversary_history)) {
+      db.donor_anniversary_history = [];
+      changed = true;
+    }
+    if (!db.donor_anniversary_settings) {
+      db.donor_anniversary_settings = {
+        enabled: true,
+        email_enabled: true,
+        sms_enabled: true,
+        leap_policy: 'feb28',
+        email_subject: 'Thank You for Your Continued Support!',
+        email_body: `Dear [Donor Name],\n\nToday marks another year since your generous donation of [Donation Amount] to [Project Name] on [Original Donation Date].\n\nYour kindness and support mean a lot to us.\n\nThank you for being part of our journey and helping us make a difference.\n\nWith gratitude,\n\n[NGO Name]`,
+        sms_body: `Dear [Donor Name], thank you for your generous donation of [Donation Amount] to [NGO Name] on [Original Donation Date]. We truly appreciate your continued support!`
+      };
+      changed = true;
+    }
+    if (changed) saveDB(db);
+  }
+
+  function syncAnniversaryRecords(db) {
+    ensureReminderHubCollections(db);
+    const today = todayISO();
+    let changed = false;
+    const validDonations = db.donations.filter(d =>
+      (d.payment_status === 'Verified' || d.payment_status === 'Approved') && d.donation_date
+    );
+    validDonations.forEach(don => {
+      const donor = db.donors.find(x => x.id === don.donor_id || (don.donor_code && x.donor_code === don.donor_code)) || {};
+      const existing = db.donor_anniversaries.find(a => a.donation_id === don.id);
+      const nextAnn = getNextAnniversaryDate(don.donation_date, today);
+      if (!existing) {
+        db.donor_anniversaries.push({
+          id: Date.now() + Math.floor(Math.random() * 100000),
+          donor_id: don.donor_id,
+          donor_name: donor.full_name || don.donor_name || 'Donor',
+          donor_email: donor.email || '',
+          donor_phone: donor.phone || '',
+          donation_id: don.id,
+          receipt_no: don.receipt_no || `DON-${don.id}`,
+          original_date: don.donation_date,
+          amount: Number(don.amount) || 0,
+          project_name: don.purpose_name || getProjectName(db, don.project_id),
+          anniversary_date: nextAnn,
+          next_reminder_date: nextAnn,
+          last_reminder_date: null,
+          status: 'Upcoming'
+        });
+        changed = true;
+      } else if (existing.anniversary_date < today) {
+        existing.anniversary_date = nextAnn;
+        existing.next_reminder_date = nextAnn;
+        existing.status = 'Upcoming';
+        changed = true;
+      }
+    });
+    if (changed) saveDB(db);
+  }
+
+  function fillAnniversaryTemplate(tpl, rec, db) {
+    const ngo = (db.donor_config && db.donor_config.ngo_name) || 'MINDS TRUST';
+    return String(tpl || '')
+      .replaceAll('[Donor Name]', rec.donor_name || 'Donor')
+      .replaceAll('[Donation Amount]', fmtINR(rec.amount))
+      .replaceAll('[Project Name]', rec.project_name || 'General Fund')
+      .replaceAll('[Original Donation Date]', rec.original_date || '')
+      .replaceAll('[NGO Name]', ngo);
+  }
+
   function renderRetentionView(mount, db) {
-    const items = db.donors.map(d => ({ d, m: computeDonorMetrics(d, db) }));
+    ensureReminderHubCollections(db);
+    syncAnniversaryRecords(db);
+    const today = todayISO();
+    const curMonth = today.slice(0, 7);
+    const settings = db.donor_anniversary_settings;
+    const records = db.donor_anniversaries.map(r => ({
+      ...r,
+      daysRemaining: diffDaysYMD(today, r.anniversary_date)
+    })).sort((a, b) => a.anniversary_date.localeCompare(b.anniversary_date));
+
+    const hist = db.donor_anniversary_history;
+    const todayCount = records.filter(r => r.daysRemaining === 0).length;
+    const upcomingCount = records.filter(r => r.daysRemaining >= 0 && r.daysRemaining <= 30).length;
+    const thisMonthCount = records.filter(r => String(r.anniversary_date).slice(0, 7) === curMonth).length;
+    const sentCount = hist.filter(h => h.status === 'Sent' || h.status === 'Delivered').length;
+    const pendingCount = records.filter(r => r.status === 'Upcoming' || r.status === 'Pending').length;
+    const failedCount = hist.filter(h => h.status === 'Failed').length;
+
+    const filteredRecords = records.filter(r => {
+      if (hubState.rangeFilter === 'TODAY') return r.daysRemaining === 0;
+      if (hubState.rangeFilter === 'TOMORROW') return r.daysRemaining === 1;
+      if (hubState.rangeFilter === '7D') return r.daysRemaining >= 0 && r.daysRemaining <= 7;
+      if (hubState.rangeFilter === '30D') return r.daysRemaining >= 0 && r.daysRemaining <= 30;
+      if (hubState.rangeFilter === 'MONTH') return String(r.anniversary_date).slice(0, 7) === curMonth;
+      if (hubState.rangeFilter === 'CUSTOM') {
+        if (hubState.customFrom && r.anniversary_date < hubState.customFrom) return false;
+        if (hubState.customTo && r.anniversary_date > hubState.customTo) return false;
+      }
+      return true;
+    });
+
+    const filteredHist = hist.filter(h => {
+      if (hubState.historyStatus !== 'ALL' && h.status !== hubState.historyStatus) return false;
+      if (hubState.historySearch) {
+        const q = hubState.historySearch.toLowerCase();
+        return [h.donor_name, h.receipt_no, h.channel, h.message].some(v => String(v || '').toLowerCase().includes(q));
+      }
+      return true;
+    });
+
     mount.innerHTML = `
       <div class="dm-container">
-        ${renderHeader('Donor Retention Tools', 'Monitor inactive & lapsed donors, engagement scores, and log re-engagement follow-ups.')}
-        <div class="card">
-          <div class="table-responsive">
-            <table class="data-table">
-              <thead><tr><th>Donor</th><th>Status</th><th>Last Donation</th><th>Days Since</th><th>Engagement</th><th>Total Given</th><th>Follow-up</th></tr></thead>
-              <tbody>
-                ${items.map(({ d, m }) => `
-                  <tr>
-                    <td><strong>${esc(d.full_name)}</strong><br><small style="color:#64748b;">${esc(d.donor_code)}</small></td>
-                    <td><span class="dm-status dm-status-${m.status.toLowerCase()}">${m.status}</span></td>
-                    <td>${m.lastDate || 'Never'}</td>
-                    <td>${m.daysSinceLast === 9999 ? '—' : m.daysSinceLast + ' days'}</td>
-                    <td><strong>${m.score}/100</strong></td>
-                    <td>${fmtINR(m.total)}</td>
-                    <td><button class="btn btn-secondary btn-sm" onclick="dmAddFollowup(${d.id})">+ Log Follow-up</button></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
+        ${renderHeader(
+          'Donation Reminder Hub',
+          'Automatically tracks each successful donation anniversary and prepares yearly appreciation reminders via Email & SMS.',
+          `<button class="btn btn-primary" onclick="dmHubProcessDue()">Run Due Reminders Check</button>`
+        )}
+
+        <div class="dm-notice">
+          <span class="material-icons-round">info</span>
+          <div><strong>Local Browser Mode:</strong> Due-reminder checks run when the app is opened or triggered manually. True background sending while the browser is closed requires a server-side scheduler (cron/worker) with live Email/SMS provider credentials.</div>
         </div>
+
+        <div class="dm-kpi-row">
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Anniversary Records</div><div class="dm-kpi-value">${records.length}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Today's Reminders</div><div class="dm-kpi-value" style="color:#ea580c;">${todayCount}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Upcoming (30d)</div><div class="dm-kpi-value">${upcomingCount}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">This Month</div><div class="dm-kpi-value">${thisMonthCount}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Reminders Sent</div><div class="dm-kpi-value" style="color:#16a34a;">${sentCount}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Pending</div><div class="dm-kpi-value" style="color:#d97706;">${pendingCount}</div></div>
+          <div class="dm-kpi-card"><div class="dm-kpi-label">Failed</div><div class="dm-kpi-value" style="color:#dc2626;">${failedCount}</div></div>
+        </div>
+
+        <div class="dm-toolbar" style="margin-bottom:16px;">
+          <button class="btn ${hubState.tab === 'upcoming' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="dmHubTab('upcoming')">Upcoming Anniversaries</button>
+          <button class="btn ${hubState.tab === 'templates' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="dmHubTab('templates')">Templates & Settings</button>
+          <button class="btn ${hubState.tab === 'history' ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="dmHubTab('history')">Reminder History (${hist.length})</button>
+        </div>
+
+        ${hubState.tab === 'upcoming' ? `
+          <div class="dm-toolbar">
+            <select class="form-control" style="max-width:200px;" onchange="dmHubSetRange(this.value)">
+              ${[['ALL', 'All Anniversaries'], ['TODAY', 'Today'], ['TOMORROW', 'Tomorrow'], ['7D', 'Next 7 Days'], ['30D', 'Next 30 Days'], ['MONTH', 'This Month'], ['CUSTOM', 'Custom Date Range']].map(([v, l]) => `<option value="${v}" ${hubState.rangeFilter === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+            ${hubState.rangeFilter === 'CUSTOM' ? `
+              <input type="date" class="form-control" style="max-width:165px;" value="${esc(hubState.customFrom)}" onchange="dmHubSetCustomDate('customFrom', this.value)">
+              <input type="date" class="form-control" style="max-width:165px;" value="${esc(hubState.customTo)}" onchange="dmHubSetCustomDate('customTo', this.value)">
+            ` : ''}
+          </div>
+          <div class="card">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead><tr><th>Donor</th><th>Original Date</th><th>Amount</th><th>Project</th><th>Anniversary Date</th><th>Days Left</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody>
+                  ${filteredRecords.length === 0 ? '<tr><td colspan="8" class="empty-state">No donation anniversaries match this filter.</td></tr>' : filteredRecords.map(r => `
+                    <tr>
+                      <td><strong>${esc(r.donor_name)}</strong><br><small style="color:#64748b;">${esc(r.donor_email || '—')} · ${esc(r.donor_phone || '—')}</small></td>
+                      <td>${esc(r.original_date)}<br><small style="color:#64748b;">${esc(r.receipt_no)}</small></td>
+                      <td><strong>${fmtINR(r.amount)}</strong></td>
+                      <td>${esc(r.project_name)}</td>
+                      <td><strong>${esc(r.anniversary_date)}</strong></td>
+                      <td>${r.daysRemaining === 0 ? '<span class="badge badge-green">Today</span>' : `${r.daysRemaining} days`}</td>
+                      <td><span class="dm-status dm-status-${r.status === 'Sent' ? 'active' : 'inactive'}">${esc(r.status)}</span></td>
+                      <td><button class="btn btn-primary btn-sm" onclick="dmHubPreviewAndSend(${r.id})">Preview / Send</button></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
+
+        ${hubState.tab === 'templates' ? `
+          <div class="card" style="padding:20px;">
+            <h3 class="card-title" style="margin-bottom:12px;">Channel Settings & Message Templates</h3>
+            <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:14px;font-size:13px;">
+              <label><input type="checkbox" id="dm-hub-en" ${settings.enabled ? 'checked' : ''}> Enable Anniversary Reminders</label>
+              <label><input type="checkbox" id="dm-hub-em" ${settings.email_enabled ? 'checked' : ''}> Enable Email Channel</label>
+              <label><input type="checkbox" id="dm-hub-sm" ${settings.sms_enabled ? 'checked' : ''}> Enable SMS Channel</label>
+            </div>
+            <div class="form-grid">
+              <div class="form-group full-width"><label class="form-label">Email Subject</label><input id="dm-hub-esub" class="form-control" value="${esc(settings.email_subject)}"></div>
+              <div class="form-group full-width"><label class="form-label">Email Body Template</label><textarea id="dm-hub-ebody" class="form-control" rows="6">${esc(settings.email_body)}</textarea></div>
+              <div class="form-group full-width"><label class="form-label">SMS Template</label><textarea id="dm-hub-sbody" class="form-control" rows="3">${esc(settings.sms_body)}</textarea></div>
+              <div class="form-group full-width"><small style="color:#64748b;">Placeholders: <code>[Donor Name]</code>, <code>[Donation Amount]</code>, <code>[Project Name]</code>, <code>[Original Donation Date]</code>, <code>[NGO Name]</code></small></div>
+              <div class="form-group full-width"><button class="btn btn-primary" onclick="dmHubSaveSettings()">Save Settings & Templates</button></div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${hubState.tab === 'history' ? `
+          <div class="dm-toolbar">
+            <input class="form-control dm-search" placeholder="Search history..." value="${esc(hubState.historySearch)}" oninput="dmHubHistFilter('historySearch', this.value)">
+            <select class="form-control" style="max-width:170px;" onchange="dmHubHistFilter('historyStatus', this.value)">
+              ${['ALL', 'Upcoming', 'Pending', 'Sent', 'Delivered', 'Failed', 'Skipped'].map(s => `<option value="${s}" ${hubState.historyStatus === s ? 'selected' : ''}>${s === 'ALL' ? 'All Statuses' : s}</option>`).join('')}
+            </select>
+          </div>
+          <div class="card">
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead><tr><th>Donor</th><th>Donation</th><th>Anniversary</th><th>Channel</th><th>Sent Date</th><th>Status</th><th>Action</th></tr></thead>
+                <tbody>
+                  ${filteredHist.length === 0 ? '<tr><td colspan="7" class="empty-state">No reminder history recorded yet.</td></tr>' : filteredHist.map(h => `
+                    <tr>
+                      <td><strong>${esc(h.donor_name)}</strong></td>
+                      <td>${esc(h.receipt_no)}<br><small style="color:#64748b;">Orig: ${esc(h.original_date)}</small></td>
+                      <td>${esc(h.anniversary_date)}</td>
+                      <td><span class="badge badge-blue">${esc(h.channel)}</span></td>
+                      <td>${esc(h.sent_date)}</td>
+                      <td><span class="dm-status dm-status-${h.status === 'Failed' ? 'lapsed' : (h.status === 'Sent' || h.status === 'Delivered' ? 'active' : 'inactive')}">${esc(h.status)}</span>${h.simulated ? ' <small style="color:#64748b;">(Sim)</small>' : ''}</td>
+                      <td>${h.status === 'Failed' ? `<button class="btn btn-secondary btn-sm" onclick="dmHubRetry(${h.id})">Retry</button>` : '—'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
       </div>
     `;
   }
 
-  window.dmAddFollowup = function (donorId) {
-    const note = prompt('Enter follow-up note / re-engagement plan:');
-    if (!note) return;
+  window.dmHubTab = tab => { hubState.tab = tab; renderCurrentView(); };
+  window.dmHubSetRange = r => { hubState.rangeFilter = r; renderCurrentView(); };
+  window.dmHubSetCustomDate = (k, v) => { hubState[k] = v; renderCurrentView(); };
+  window.dmHubHistFilter = (k, v) => { hubState[k] = v; renderCurrentView(); };
+
+  window.dmHubSaveSettings = () => {
     const db = getDB();
-    db.donor_followups.unshift({ id: Date.now(), donor_id: donorId, date: todayISO(), note, outcome: 'Logged' });
+    ensureReminderHubCollections(db);
+    db.donor_anniversary_settings.enabled = document.getElementById('dm-hub-en').checked;
+    db.donor_anniversary_settings.email_enabled = document.getElementById('dm-hub-em').checked;
+    db.donor_anniversary_settings.sms_enabled = document.getElementById('dm-hub-sm').checked;
+    db.donor_anniversary_settings.email_subject = document.getElementById('dm-hub-esub').value.trim();
+    db.donor_anniversary_settings.email_body = document.getElementById('dm-hub-ebody').value;
+    db.donor_anniversary_settings.sms_body = document.getElementById('dm-hub-sbody').value;
     saveDB(db);
-    notify('Follow-up recorded inside donor profile.');
+    notify('Reminder Hub settings & templates saved.');
+  };
+
+  window.dmHubPreviewAndSend = id => {
+    const db = getDB();
+    ensureReminderHubCollections(db);
+    const rec = db.donor_anniversaries.find(a => a.id === id);
+    if (!rec) return;
+    const s = db.donor_anniversary_settings;
+    const emailPreview = fillAnniversaryTemplate(s.email_body, rec, db);
+    const smsPreview = fillAnniversaryTemplate(s.sms_body, rec, db);
+    openDMModal(`Anniversary Reminder: ${rec.donor_name}`, `
+      <div style="font-size:12.5px;color:#475569;margin-bottom:10px;"><strong>Donation:</strong> ${esc(rec.receipt_no)} (${fmtINR(rec.amount)}) · <strong>Anniversary:</strong> ${esc(rec.anniversary_date)}</div>
+      <div class="form-group" style="margin-bottom:10px;"><label class="form-label">Select Channel</label>
+        <select id="dm-hub-chan" class="form-control"><option value="Email">Email</option><option value="SMS">SMS</option><option value="Both">Email & SMS</option></select>
+      </div>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:10px;font-size:12px;">
+        <strong>Email Preview (${esc(s.email_subject)}):</strong><pre style="white-space:pre-wrap;font-family:inherit;margin:6px 0 0;">${esc(emailPreview)}</pre>
+      </div>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;margin-bottom:12px;font-size:12px;">
+        <strong>SMS Preview:</strong><div style="margin-top:4px;">${esc(smsPreview)}</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="dmHubSend(${rec.id}, document.getElementById('dm-hub-chan').value)">Send Reminder (Simulated)</button>
+      </div>
+    `);
+  };
+
+  window.dmHubSend = (id, channelSelection) => {
+    const db = getDB();
+    ensureReminderHubCollections(db);
+    const rec = db.donor_anniversaries.find(a => a.id === id);
+    if (!rec) return;
+    const channels = channelSelection === 'Both' ? ['Email', 'SMS'] : [channelSelection];
+    const annYear = String(rec.anniversary_date).slice(0, 4);
+    const s = db.donor_anniversary_settings;
+    let sentAny = false;
+    channels.forEach(ch => {
+      // Duplicate prevention per donation + anniversary year + channel
+      const dup = db.donor_anniversary_history.some(h =>
+        h.donation_id === rec.donation_id && String(h.anniversary_date).slice(0, 4) === annYear && h.channel === ch && (h.status === 'Sent' || h.status === 'Delivered')
+      );
+      if (dup) {
+        notify(`Duplicate ${ch} reminder prevented for ${rec.receipt_no} (${annYear}).`, 'error');
+        return;
+      }
+      const msg = fillAnniversaryTemplate(ch === 'Email' ? s.email_body : s.sms_body, rec, db);
+      db.donor_anniversary_history.unshift({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        donor_id: rec.donor_id,
+        donor_name: rec.donor_name,
+        donation_id: rec.donation_id,
+        receipt_no: rec.receipt_no,
+        original_date: rec.original_date,
+        anniversary_date: rec.anniversary_date,
+        channel: ch,
+        message: msg,
+        sent_date: todayISO(),
+        status: 'Sent',
+        simulated: true
+      });
+      sentAny = true;
+    });
+    if (sentAny) {
+      rec.last_reminder_date = todayISO();
+      rec.status = 'Sent';
+      saveDB(db);
+      closeDMModal();
+      notify('Anniversary reminder logged (Simulated delivery).');
+      renderCurrentView();
+    }
+  };
+
+  window.dmHubRetry = histId => {
+    const db = getDB();
+    const h = db.donor_anniversary_history.find(x => x.id === histId);
+    if (!h) return;
+    h.status = 'Sent';
+    h.sent_date = todayISO();
+    h.simulated = true;
+    saveDB(db);
+    notify('Reminder retry completed (Simulated).');
+    renderCurrentView();
+  };
+
+  window.dmHubProcessDue = () => {
+    const db = getDB();
+    ensureReminderHubCollections(db);
+    syncAnniversaryRecords(db);
+    if (!db.donor_anniversary_settings.enabled) {
+      notify('Anniversary reminders are currently disabled in Settings.', 'error');
+      return;
+    }
+    const today = todayISO();
+    const due = db.donor_anniversaries.filter(a => a.anniversary_date === today);
+    let processed = 0;
+    due.forEach(rec => {
+      const ch = db.donor_anniversary_settings.email_enabled && db.donor_anniversary_settings.sms_enabled ? 'Both' : (db.donor_anniversary_settings.email_enabled ? 'Email' : 'SMS');
+      if (ch) { window.dmHubSend(rec.id, ch); processed++; }
+    });
+    notify(processed ? `Processed ${processed} due anniversary reminder(s) for today.` : 'No due anniversary reminders for today.');
   };
 
   // ---------- 6. BIRTHDAY AUTOMATION ----------
