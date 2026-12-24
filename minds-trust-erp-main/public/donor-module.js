@@ -232,8 +232,7 @@
     { id: 'gateway', icon: 'payments', title: 'Payment Gateway Integration', desc: 'Razorpay DEMO MODE workflow for simulated test payments.' },
     { id: 'export', icon: 'file_download', title: 'Export & Reconciliation', desc: 'Excel/CSV exports, matched/unmatched & duplicate detection.' },
     { id: 'projects', icon: 'workspaces', title: 'Multi-Project Support', desc: 'Manage projects, targets vs collected & project-wise reports.' },
-    { id: 'cycles', icon: 'autorenew', title: 'Donation Cycle Tracking', desc: 'Monthly donation cycles, pending/missed/completed statuses.' },
-    { id: 'free', icon: 'volunteer_activism', title: '100% Free for NGOs', desc: 'Zero subscription or hidden software fees for nonprofits.' }
+    { id: 'cycles', icon: 'autorenew', title: 'Donation Cycle Tracking', desc: 'Monthly donation cycles, pending/missed/completed statuses.' }
   ];
 
   // ---------- NAVIGATION ----------
@@ -279,7 +278,6 @@
       case 'export': renderExportView(activeMount, db); break;
       case 'projects': renderProjectsView(activeMount, db); break;
       case 'cycles': renderCyclesView(activeMount, db); break;
-      case 'free': renderFreeInfoView(activeMount); break;
       default: renderHubView(activeMount, db); break;
     }
   }
@@ -1268,25 +1266,4 @@
     notify(`Cycle marked as ${status}.`);
     renderCurrentView();
   };
-
-  // ---------- 11. 100% FREE FOR NGOs ----------
-  function renderFreeInfoView(mount) {
-    mount.innerHTML = `
-      <div class="dm-container">
-        ${renderHeader('100% Free for NGOs', 'Built for charitable trusts and nonprofits with zero software subscription fees.')}
-        <div class="card" style="padding:28px;max-width:820px;">
-          <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;">
-            <div class="dm-feature-icon" style="margin:0;"><span class="material-icons-round">volunteer_activism</span></div>
-            <div><h2 style="margin:0;">No Subscription or Hidden Software Fees</h2><p style="color:#64748b;margin:2px 0 0;">All 11 Donor Management features are included free of charge.</p></div>
-          </div>
-          <ul style="line-height:1.9;color:#334155;padding-left:20px;">
-            <li>Unlimited local donor profiles, projects, and donation records.</li>
-            <li>No per-seat or monthly ERP license fees.</li>
-            <li>Email/SMS reminders, birthday tracking, receipts, analytics, and reconciliation included.</li>
-            <li><strong>Transparency note:</strong> Third-party service fees (such as live payment gateway transaction fees, SMS carrier charges, or email provider plans) may still apply if you connect external providers.</li>
-          </ul>
-        </div>
-      </div>
-    `;
-  }
 })();
